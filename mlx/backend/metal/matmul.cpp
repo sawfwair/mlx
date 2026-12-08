@@ -390,25 +390,25 @@ void steel_matmul_regular_axpby(
 
   char devc = d.get_architecture().back();
   GEMM_TPARAM_MACRO(devc)
-  if (int value = env::get_var("MLX_GEMM_BM", 0); value > 0) {
+  if (int value = config::get("MLX_GEMM_BM", 0); value > 0) {
     bm = value;
   }
-  if (int value = env::get_var("MLX_GEMM_BN", 0); value > 0) {
+  if (int value = config::get("MLX_GEMM_BN", 0); value > 0) {
     bn = value;
   }
-  if (int value = env::get_var("MLX_GEMM_BK", 0); value > 0) {
+  if (int value = config::get("MLX_GEMM_BK", 0); value > 0) {
     bk = value;
   }
-  if (int value = env::get_var("MLX_GEMM_WM", 0); value > 0) {
+  if (int value = config::get("MLX_GEMM_WM", 0); value > 0) {
     wm = value;
   }
-  if (int value = env::get_var("MLX_GEMM_WN", 0); value > 0) {
+  if (int value = config::get("MLX_GEMM_WN", 0); value > 0) {
     wn = value;
   }
   const bool is_h3_projection_shape = M >= 32768 &&
       ((N == 21504 && K == 5376) || (N == 5376 && K == 7168) ||
        (N == 28672 && K == 5376) || (N == 5376 && K == 14336));
-  const int h3_tuning_override = env::get_var("MLX_GEMM_H3_TUNED", -1);
+  const int h3_tuning_override = config::get("MLX_GEMM_H3_TUNED", -1);
   const bool use_h3_tuned_schedule = out.dtype() != float32 &&
       ((h3_tuning_override < 0 && is_h3_projection_shape) ||
        (h3_tuning_override == 1 && M >= 32768 && N >= 4096));
@@ -489,7 +489,7 @@ void steel_matmul_regular_axpby(
 
   // TODO: Explore device-based tuning for swizzle
   int swizzle_log =
-      use_h3_tuned_schedule ? 2 : env::get_var("MLX_GEMM_SWIZZLE_LOG", 0);
+      use_h3_tuned_schedule ? 2 : config::get("MLX_GEMM_SWIZZLE_LOG", 0);
 
   // Prepare steel matmul params
   GEMMParams params{/* const int M = */ M,
@@ -1276,7 +1276,17 @@ void gemv_axbpy(
   std::ostringstream kname;
 
   if (transpose_mat) {
-    if (in_vector_len >= 8192 && out_vector_len >= 2048) {
+    // Specialized kernel for very small outputs
+    tn = out_vector_len < tn ? 1 : tn;
+
+    // A long K with few outputs launches too few simdgroups to fill the GPU,
+    // so split K or use smaller threadgroups
+    bool large_mat = in_vector_len >= 8192 && out_vector_len >= 2048;
+    size_t n_simdgroups =
+        batch_size_out * ceildiv(out_vector_len, (large_mat ? 8 : 4) * tn);
+    bool few_simdgroups = tn == 4 && in_vector_len >= 256 && n_simdgroups < 128;
+
+    if (large_mat && !few_simdgroups) {
       sm = 4;
       sn = 8;
     } else {
@@ -1284,16 +1294,18 @@ void gemv_axbpy(
       sn = 4;
     }
 
-    if (out_vector_len >= 2048) {
+    if (few_simdgroups && out_vector_len < 1024) {
+      bm = 4;
+      bn = 2;
+    } else if (few_simdgroups && large_mat) {
+      bn = 8;
+    } else if (out_vector_len >= 2048) {
       bn = 16;
     } else if (out_vector_len >= 512) {
       bn = 4;
     } else {
       bn = 2;
     }
-
-    // Specialized kernel for very small outputs
-    tn = out_vector_len < tn ? 1 : tn;
 
     n_out_per_tgp = bn * sn * tn;
     kname << "gemv_t_" << type_to_name(out);
@@ -2978,6 +2990,11 @@ void GatherMM::eval_gpu(const std::vector<array>& inputs, array& out) {
   auto& lhs_indices = inputs[2];
   auto& rhs_indices = inputs[3];
 
+  if (out.size() == 0) {
+    out.set_data(allocator::malloc(0));
+    return;
+  }
+
   // Return 0s if either input is empty
   if (a.size() == 0 || b.size() == 0) {
     array zero = array(0, a.dtype());
@@ -3201,6 +3218,19 @@ void SegmentedMM::eval_gpu(const std::vector<array>& inputs, array& out) {
   auto& a = inputs[0];
   auto& b = inputs[1];
   auto& segments = inputs[2];
+
+  if (out.size() == 0) {
+    out.set_data(allocator::malloc(0));
+    return;
+  }
+
+  // Return 0s if either input is empty
+  if (a.size() == 0 || b.size() == 0) {
+    array zero = array(0, a.dtype());
+    fill_gpu(zero, out, s);
+    metal::get_command_encoder(s).add_temporary(std::move(zero));
+    return;
+  }
 
   out.set_data(allocator::malloc(out.nbytes()));
 
