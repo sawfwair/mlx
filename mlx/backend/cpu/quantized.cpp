@@ -1446,8 +1446,10 @@ void fast::ConvertFP8::eval_cpu(
   encoder.dispatch([in = array::unsafe_weak_copy(in),
                     out = array::unsafe_weak_copy(out),
                     to_fp8 = to_fp8_]() mutable {
-#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && \
-    __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 150000
+// Older Accelerate headers lack the half-vector shapes used for FP64.
+#if (defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && \
+     __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 150000) || \
+    (defined(MLX_SIMD_LIBRARY_VERSION) && MLX_SIMD_LIBRARY_VERSION < 6)
     constexpr bool support_float64 = false;
 #else
     constexpr bool support_float64 = true;
