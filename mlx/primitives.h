@@ -7,6 +7,7 @@
 #include "mlx/api.h"
 #include "mlx/array.h"
 #include "mlx/device.h"
+#include "mlx/fast.h"
 #include "mlx/io/load.h"
 #include "mlx/stream.h"
 
@@ -443,7 +444,7 @@ class AsStrided : public UnaryPrimitive {
   Strides strides_;
   size_t offset_;
 
-  void eval(const std::vector<array>& inputs, array& out);
+  void eval(const array& in, array& out);
 };
 
 class BitwiseBinary : public UnaryPrimitive {
@@ -847,9 +848,11 @@ class CustomTransforms : public Primitive {
           const std::vector<int>&)> jvp,
       std::function<std::pair<std::vector<array>, std::vector<int>>(
           const std::vector<array>&,
-          const std::vector<int>&)> vmap)
+          const std::vector<int>&)> vmap,
+      bool synchronize_vjps = false)
       : Primitive(stream),
         num_outputs_(num_outputs),
+        synchronize_vjps_(synchronize_vjps),
         vjp_fun_(std::move(vjp)),
         jvp_fun_(std::move(jvp)),
         vmap_fun_(std::move(vmap)) {}
@@ -867,6 +870,7 @@ class CustomTransforms : public Primitive {
   void eval(const std::vector<array>& inputs, std::vector<array>& outputs);
 
   int num_outputs_;
+  bool synchronize_vjps_;
 
   std::function<std::vector<array>(
       const std::vector<array>&,
@@ -1647,14 +1651,21 @@ class QuantizedMatmul : public UnaryPrimitive {
         group_size_(group_size),
         bits_(bits),
         mode_(mode),
-        transpose_(transpose) {}
+        transpose_(transpose),
+        affine_nax_on_generation_17_(
+            mode == QuantizationMode::Affine &&
+            (bits == 8 || (bits == 4 && group_size == 64)) &&
+            fast::nax_detail::affine_nax_on_generation_17()) {}
 
   void eval_cpu(const std::vector<array>& inputs, array& out) override;
   void eval_gpu(const std::vector<array>& inputs, array& out) override;
 
   DEFINE_VMAP()
   DEFINE_GRADS()
-  DEFINE_NAME(QuantizedMatmul)
+  const char* name() const override {
+    return affine_nax_on_generation_17_ ? "QuantizedMatmulAffineNAX17"
+                                         : "QuantizedMatmul";
+  }
   bool is_equivalent(const Primitive& other) const override;
   std::vector<Shape> output_shapes(const std::vector<array>& inputs) override;
   auto state() const {
@@ -1666,6 +1677,7 @@ class QuantizedMatmul : public UnaryPrimitive {
   int bits_;
   QuantizationMode mode_;
   bool transpose_;
+  bool affine_nax_on_generation_17_;
 };
 
 class QQMatmul : public UnaryPrimitive {
@@ -1714,14 +1726,20 @@ class GatherQMM : public UnaryPrimitive {
         mode_(mode),
         transpose_(transpose),
         left_sorted_(left_sorted),
-        right_sorted_(right_sorted) {}
+        right_sorted_(right_sorted),
+        affine_nax_on_generation_17_(
+            mode == QuantizationMode::Affine &&
+            (bits == 8 || (bits == 4 && group_size == 64)) &&
+            fast::nax_detail::affine_nax_on_generation_17()) {}
 
   void eval_cpu(const std::vector<array>& inputs, array& out) override;
   void eval_gpu(const std::vector<array>& inputs, array& out) override;
 
   DEFINE_VMAP()
   DEFINE_GRADS()
-  DEFINE_NAME(GatherQMM)
+  const char* name() const override {
+    return affine_nax_on_generation_17_ ? "GatherQMMAffineNAX17" : "GatherQMM";
+  }
   bool is_equivalent(const Primitive& other) const override;
   std::vector<Shape> output_shapes(const std::vector<array>& inputs) override;
   auto state() const {
@@ -1736,6 +1754,7 @@ class GatherQMM : public UnaryPrimitive {
   bool transpose_;
   bool left_sorted_;
   bool right_sorted_;
+  bool affine_nax_on_generation_17_;
 };
 
 class GatherQQMM : public UnaryPrimitive {

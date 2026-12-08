@@ -1,6 +1,6 @@
 // Copyright © 2024 Apple Inc.
 
-#include "mlx/backend/common/metal_kernel.h"
+#include "mlx/backend/common/custom_kernel.h"
 #include "mlx/backend/gpu/copy.h"
 #include "mlx/backend/metal/jit/includes.h"
 #include "mlx/backend/metal/utils.h"
@@ -48,7 +48,7 @@ void CustomKernel::eval_gpu(
   auto& d = metal::device(s.device);
 
   std::string lib_name = fmt::format(
-      "{}_{:x}_{}", name_, std::hash<std::string>{}(source_), compile_options_);
+      "{}_{:x}_{}", name_, source_hash_, compile_options_);
   auto lib = d.get_library(lib_name, compile_options_, [this] {
     if (source_.find("MLX_INCLUDE_AFFINE_QUANTIZED_HEADERS") !=
         std::string::npos) {
